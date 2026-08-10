@@ -1,0 +1,31 @@
+[project]
+name = "catalog-admin"
+version = "0.1.0"
+description = "Internal catalogue-management and enrichment CLI for the OMMC Shopify store."
+requires-python = ">=3.11"
+readme = "README.md"
+dependencies = [
+    "httpx>=0.27",
+    "python-dotenv>=1.0",
+    "typer>=0.12",
+    "rich>=13.7",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "respx>=0.21",
+]
+
+[project.scripts]
+catalog-admin = "catalog_admin.cli:app"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["catalog_admin*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

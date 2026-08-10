@@ -1,0 +1,37 @@
+# Private inputs and generated files
+.env
+.env.*
+*.env
+!.env.example
+atlas.local.json
+*.local.json
+*.pem
+*.p12
+*.key
+*.sqlite*
+*.db
+*.log
+*.pdf
+*.csv
+*.xlsx
+*.jsonl
+output/
+runs/
+backups/
+exports/
+PROJECT_ACCOMPLISHMENTS.md
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+build/
+dist/
+
+.DS_Store

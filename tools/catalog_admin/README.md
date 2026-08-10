@@ -1,0 +1,285 @@
+# catalog_admin
+
+Internal catalogue-management and enrichment CLI for the OMMC Shopify store
+(`optimum-mind-movement...myshopify.com`). Replaces Matrixify and ad hoc CSV
+workflows for bulk-editing the product catalogue with an LLM, while treating
+Shopify Collective supplier data as protected and never touching it.
+
+This is a back-office tool for a store OMMC owns — not a public Shopify app,
+not listed on the App Store.
+
+## What it does
+
+1. Exports the full product catalogue to a clean CSV, including manual
+   collection membership and OMMC's supplement/regulatory metafields.
+2. Lets you (or an LLM) edit that CSV: descriptions, titles, tags,
+   collections, SEO, and regulatory fields.
+3. Diffs the edited CSV against **fresh** live Shopify data and shows
+   exactly what would change, before anything is written.
+4. Applies only the intended changes via the GraphQL Admin API, with a
+   mandatory dry-run default, automatic backups before every write, and a
+   rollback path.
+5. Leaves room to plug in Health Canada regulatory lookups and LLM-assisted
+   enrichment later without redesigning the export/diff/apply core
+   (see `catalog_admin/enrichment/` — architecture only, not implemented yet).
+
+## What it will never touch
+
+Inventory, inventory policy, cost, price, compare-at price, variant
+options/IDs, SKU, barcode, fulfillment/shipping info, product media, HS
+codes, country of origin, weight, or anything about how Shopify Collective
+syncs a product. These are read for identification only. If you need to
+manage any of these, that's a deliberate future extension, not an oversight.
+
+The only fields this tool ever writes are: product title, description
+(HTML), product type, tags, SEO title/description, the 14 OMMC
+`supplement.*`/`compliance.*` metafields, and **manual** collection
+membership (never smart/automated collections — those are rule-based and
+this tool refuses to touch them).
+
+## Environment setup
+
+Requires Python 3.11+.
+
+```bash
+cd tools/catalog_admin
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -e ".[dev]"
+```
+
+## Shopify Dev Dashboard setup (do this manually)
+
+This tool authenticates as a custom app you create for OMMC's own store,
+using Shopify's client-credentials grant — the officially recommended
+method for a trusted, server-to-server integration owned by the same
+organization that owns the store. No token ever needs to be copy-pasted by
+hand, and none expire without the tool automatically requesting a new one.
+
+1. Go to the [Shopify Dev Dashboard](https://dev.shopify.com/dashboard) and
+   create a new app (or use one you've already created for this project).
+2. Open the app's **Versions** tab. Under **Access**, add the
+   `write_products` scope. Click **Release**.
+   - `write_products` covers Product, ProductVariant, **Collection**, and
+     product metafield definitions/values — everything this tool needs.
+     No customer/order/payment scope is requested.
+3. From the app's **Home**, click **Install app**, select the OMMC store,
+   and install it.
+4. Open the app's **Settings** tab and copy the **Client ID** and
+   **Client secret**. These go in your local `.env` (next step) — never in
+   chat, never in source control.
+
+## `.env` configuration
+
+```bash
+cp .env.example .env
+```
+
+Edit `.env`:
+
+```
+SHOPIFY_STORE_DOMAIN=your-store.myshopify.com
+SHOPIFY_CLIENT_ID=...
+SHOPIFY_CLIENT_SECRET=...
+SHOPIFY_API_VERSION=2026-07
+```
+
+`.env` is gitignored. The tool auto-refreshes its access token (client-
+credentials tokens last 24h) — you never need to touch this again once set.
+
+## Running `doctor`
+
+```bash
+python -m catalog_admin doctor
+```
+
+Read-only. Verifies: env config present, authentication succeeds, store
+identity, granted scopes (specifically `write_products`), API
+connectivity/version, OMMC metafield schema status, and that manual
+collections can be discovered. Never creates, modifies, or deletes
+anything. Run this first, and any time something seems off.
+
+## Metafield schema
+
+```bash
+python -m catalog_admin schema status   # compare live definitions to the OMMC schema
+python -m catalog_admin schema create   # idempotently create missing definitions
+```
+
+All 14 definitions (`supplement.npn`, `supplement.recommended_use`, …,
+`compliance.regulatory_status`, `compliance.regulatory_source`,
+`compliance.last_verified`, `compliance.verification_notes`) are ordinary
+**merchant-owned** metafield definitions — they stay visible and editable
+in Shopify Admin even if this tool is never run again. `schema create`
+never modifies or deletes an existing definition; if one already exists
+with an incompatible type, it's reported as a conflict requiring an
+explicit manual migration, not auto-fixed.
+
+`supplement.*` fields are storefront-readable (for future theme display);
+`compliance.*` fields are internal only (`storefront: NONE`) and never
+exposed to the Storefront API.
+
+## Exporting
+
+```bash
+python -m catalog_admin export
+python -m catalog_admin export --output my_catalog.csv --page-size 25
+```
+
+Writes a UTF-8 CSV, one row per product, to `output/catalog_export_<timestamp>.csv`
+by default. A run log is written to `runs/`.
+
+### Editable columns (safe to change; these are what get written back)
+
+`title`, `product_type`, `description_html`, `tags`, `collections`,
+`seo_title`, `seo_description`, and all 14 `supplement.*`/`compliance.*`
+metafield columns.
+
+### Read-only / reference columns (never written back — for identification and context)
+
+`shopify_product_id`, `handle`, `vendor`, `status`, `description_text`,
+`sku_reference`, `barcode_reference`, `variant_reference`, `category`,
+`shopify_updated_at`. If you edit these in the CSV, `diff`/`apply` will
+report a **protected-field change detected** — informational only, never
+applied.
+
+`collections` lists only **manual** collections, pipe-separated:
+`Shop All Products | Nutrition & Vitality | Cognitive Health`. Smart/
+automated collections are deliberately excluded — their membership is
+rule-based and this tool cannot and will not edit it.
+
+## Blank vs. explicit clear
+
+**A blank cell always means "leave this field unchanged."** It is never
+interpreted as "delete this value" — this applies uniformly to every
+editable column (plain fields, tags, collections, and metafields).
+
+To explicitly clear/remove a value, put exactly `__CLEAR__` in the cell.
+For `tags`/`collections`, `__CLEAR__` means "remove all current tags" /
+"remove from every manual collection currently listed" respectively.
+
+## Diffing
+
+```bash
+python -m catalog_admin diff edited_products.csv
+python -m catalog_admin diff edited_products.csv --detail-report review.txt
+```
+
+Fetches **fresh** live data for every product referenced in the CSV (not
+the export snapshot) and compares against it. Prints a summary (counts of
+title/description/SEO/tag/collection/metafield changes, protected-field
+changes, stale products, and validation errors) plus a detailed per-product
+report, written to `output/diff_detail_<timestamp>.txt` by default. Never
+writes to Shopify.
+
+Validation checks (all run before any write is even considered): duplicate
+product IDs, malformed/nonexistent product IDs, unknown or non-manual
+collection names, invalid NPN (must be exactly 8 digits), invalid URLs,
+invalid dates, invalid regulatory status values, and title-length limits.
+
+**Staleness**: each row's `shopify_updated_at` (recorded at export time) is
+compared against the product's current live `updatedAt`. If they differ,
+the product is flagged as stale — something changed on Shopify since this
+CSV was exported, so blindly applying the CSV's edits risks clobbering a
+newer change. Stale products are excluded from commits by default.
+
+## Applying
+
+```bash
+python -m catalog_admin apply edited_products.csv              # dry run (default) — validates + diffs only
+python -m catalog_admin apply edited_products.csv --commit      # actually writes, after a confirmation prompt
+python -m catalog_admin apply edited_products.csv --commit -y   # skip the interactive prompt (scripted runs)
+```
+
+`apply` without `--commit` behaves exactly like `diff` — it is impossible
+to write to Shopify by accident. `--commit` still requires an interactive
+"Proceed?" confirmation unless `-y`/`--yes` is also passed.
+
+By default, if **any** row has a validation error, the entire run is
+aborted before any write — an all-or-safe default. Pass `--allow-partial`
+to instead commit every valid row and skip only the problem rows (which
+are always reported). Stale products are always skipped unless
+`--include-stale` is explicitly passed.
+
+Tags and collections are applied as **additions/removals relative to
+current live state**, never a blind full-list replace — editing one
+collection in the CSV will never accidentally strip an unrelated one.
+Metafields are only written if their value actually changed.
+
+## Backups and logs
+
+Before every committed write, a JSON backup capturing the pre-change value
+of every field about to be touched is saved to
+`output/backups/<backup-id>.json` (`<backup-id>` is a UTC timestamp, e.g.
+`20260810T191500Z`, printed after the run). Every operation (`export`,
+`diff`, `apply`, `rollback`) also writes a machine-readable run log to
+`runs/`, recording timestamp, operation, store, input file, backup
+reference, counts, and any Shopify `userErrors` — secrets are never
+logged.
+
+## Rollback
+
+```bash
+python -m catalog_admin rollback 20260810T191500Z              # dry run — shows what would be restored
+python -m catalog_admin rollback 20260810T191500Z --commit     # actually restores
+```
+
+Restores only the specific fields recorded in that backup (nothing else),
+by re-running the exact same diff → validate → confirm → write path used by
+`apply` — including its own fresh backup taken before it writes, so a
+rollback is itself always undoable.
+
+## Common failure modes
+
+- **`doctor` fails on "Required scope not granted"**: the app's Versions
+  tab in the Dev Dashboard doesn't have `write_products` released, or it
+  was released after the app was installed — reinstall the app on the
+  store after releasing the scope change.
+- **`diff`/`apply` reports "No product with this ID currently exists"**:
+  the product was deleted, or merged/re-created (new GID) since export —
+  re-export and re-apply your edits to the new row.
+- **Everything shows as "stale"**: the CSV is old relative to live data —
+  re-export and redo the edits, or review each stale product individually
+  before using `--include-stale`.
+- **A collection name in the CSV won't resolve**: either it's a typo (fix
+  it — this tool will never auto-create a collection to cover a typo), the
+  title matches more than one collection (rename one in Shopify Admin to
+  disambiguate, since collections are matched by title only for CSV
+  convenience — the underlying match is always the collection's GID), or
+  it's a smart/automated collection (remove it from the CSV; its
+  membership can't be edited here).
+- **A metafield write fails with a validation userError**: check
+  `supplement.npn` is exactly 8 digits, `compliance.regulatory_status` is
+  one of the four allowed values, `compliance.regulatory_source` is a full
+  `https://` URL, and `compliance.last_verified` is `YYYY-MM-DD`.
+
+## Regulatory/LLM enrichment (not implemented yet)
+
+`catalog_admin/enrichment/` contains the architecture for two future
+pieces, deliberately not wired into `export`/`diff`/`apply` yet:
+
+- **Health Canada regulatory matching** (`regulatory_matcher.py`, fully
+  implemented and unit-tested; `health_canada.py` is an interface only — no
+  live API client yet). Matching is conservative by design: an exact NPN
+  match is the only path to `Verified - Health Canada`; name/brand
+  similarity alone can only ever produce `Needs review`.
+- **LLM-assisted merchandising copy** (`llm_provider.py`, interface only).
+  Deliberately has no method for writing regulatory facts, certifications,
+  or allergen claims — those come only from verified Health Canada data or
+  a human, never from an LLM.
+
+`python -m catalog_admin enrich regulatory <csv>` exists as a stub that
+explains this status rather than silently doing nothing.
+
+## Tests
+
+```bash
+python -m pytest
+```
+
+Covers CSV/collection parsing, tag and metafield diffing, blank-vs-`__CLEAR__`
+semantics, duplicate/stale/malformed product ID detection, NPN/URL/date/
+regulatory-status validation, protected-field detection, and a CLI-level
+test that proves `apply` without `--commit` never sends a single mutation
+to Shopify (every Shopify call is mocked; an unexpected mutation call would
+fail the test by hitting an unmocked route).
