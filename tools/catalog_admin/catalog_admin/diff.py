@@ -323,8 +323,8 @@ def render_detail_report(result: DiffResult) -> str:
         sections.append("")
         for sp in result.validation.stale_products:
             sections.append(
-                f"row {sp.row_number} ({sp.product_id}): exported updatedAt "
-                f"{sp.exported_updated_at}, live updatedAt {sp.live_updated_at}"
+                f"row {sp.row_number} ({sp.product_id}): detected via {sp.reason} — "
+                f"exported updatedAt {sp.exported_updated_at}, live updatedAt {sp.live_updated_at}"
             )
 
     return "\n".join(sections)

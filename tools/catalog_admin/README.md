@@ -127,7 +127,8 @@ python -m catalog_admin export --output my_catalog.csv --page-size 25
 ```
 
 Writes a UTF-8 CSV, one row per product, to `output/catalog_export_<timestamp>.csv`
-by default. A run log is written to `runs/`.
+by default, plus a companion `content_quality_<timestamp>.txt` triage report
+(pass `--no-quality-report` to skip it) and a run log in `runs/`.
 
 ### Editable columns (safe to change; these are what get written back)
 
@@ -137,16 +138,44 @@ metafield columns.
 
 ### Read-only / reference columns (never written back — for identification and context)
 
-`shopify_product_id`, `handle`, `vendor`, `status`, `description_text`,
-`sku_reference`, `barcode_reference`, `variant_reference`, `category`,
-`shopify_updated_at`. If you edit these in the CSV, `diff`/`apply` will
-report a **protected-field change detected** — informational only, never
-applied.
+`shopify_product_id`, `handle`, `vendor`, `status`, `is_collective`,
+`description_text`, `sku_reference`, `barcode_reference`,
+`variant_reference`, `variant_regulatory_caution`, `category`,
+`shopify_updated_at`, `editable_fields_hash`.
+
+**If you edit any of these in the CSV, validation now fails that row** —
+it's reported both as a protected-field change (in the diff summary's
+dedicated count) and as a blocking error, so it can never be silently
+written or silently ignored.
+
+- `is_collective`: `true` if the product carries the "Shopify Collective"
+  tag — the best available signal (Shopify's API has no dedicated field for
+  this as of 2026-07). Informational only; doesn't change how this tool
+  behaves, since supplier-controlled fields are already never written
+  regardless of source.
+- `variant_regulatory_caution`: non-empty when variants likely differ by
+  flavour or strength/dose (not just pack size) — a warning that one
+  product-level `supplement.*`/`compliance.*` record may not apply
+  uniformly to every variant. Purely a hint for review; nothing enforces it.
+- `editable_fields_hash`: a hash of only the editable columns' live values
+  at export time, used alongside `shopify_updated_at` for stale-export
+  detection (see below) — a Collective inventory/price sync that bumps
+  `updatedAt` but touches no editable field won't false-positive as stale.
 
 `collections` lists only **manual** collections, pipe-separated:
 `Shop All Products | Nutrition & Vitality | Cognitive Health`. Smart/
 automated collections are deliberately excluded — their membership is
 rule-based and this tool cannot and will not edit it.
+
+### Content-quality triage report
+
+`content_quality_<timestamp>.txt` flags products worth an LLM's attention:
+possibly French/bilingual copy, very short descriptions, boilerplate
+placeholder text, formatting junk (pasted Word/HTML-document artifacts),
+obvious serving-size-vs-dose inconsistencies, and the same
+variant-formulation caution as above. It's a triage aid only — heuristic,
+non-blocking, and separate from the main CSV so the CSV itself stays a
+plain product-per-row file rather than growing a review-workflow schema.
 
 ## Blank vs. explicit clear
 
@@ -175,13 +204,18 @@ writes to Shopify.
 Validation checks (all run before any write is even considered): duplicate
 product IDs, malformed/nonexistent product IDs, unknown or non-manual
 collection names, invalid NPN (must be exactly 8 digits), invalid URLs,
-invalid dates, invalid regulatory status values, and title-length limits.
+invalid dates, invalid regulatory status values, title-length limits,
+malformed HTML in `description_html` (mismatched/unclosed tags — not full
+HTML5 validity, Shopify tolerates plenty of loose markup), and any attempted
+change to a protected/read-only reference column.
 
 **Staleness**: each row's `shopify_updated_at` (recorded at export time) is
-compared against the product's current live `updatedAt`. If they differ,
-the product is flagged as stale — something changed on Shopify since this
-CSV was exported, so blindly applying the CSV's edits risks clobbering a
-newer change. Stale products are excluded from commits by default.
+compared against the product's current live `updatedAt`, **and** its
+`editable_fields_hash` is recomputed from fresh live data and compared
+against the CSV's recorded hash. Either mismatch flags the product as
+stale — something changed on Shopify since this CSV was exported, so
+blindly applying the CSV's edits risks clobbering a newer change. Stale
+products are excluded from commits by default.
 
 ## Applying
 

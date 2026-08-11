@@ -51,7 +51,7 @@ query OMMCProducts($first: Int!, $after: String) {{
           edges {{ node {{ id title ruleSet {{ appliedDisjunctively }} }} }}
         }}
         variants(first: {VARIANTS_PER_PRODUCT}) {{
-          edges {{ node {{ id title sku barcode }} }}
+          edges {{ node {{ id title sku barcode selectedOptions {{ name value }} }} }}
         }}
 {metafield_fields}
       }}
@@ -85,6 +85,9 @@ def _node_to_record(node: dict[str, Any]) -> ProductRecord:
             title=edge["node"]["title"],
             sku=edge["node"]["sku"] or "",
             barcode=edge["node"]["barcode"] or "",
+            options=tuple(
+                (o["name"], o["value"]) for o in edge["node"].get("selectedOptions", [])
+            ),
         )
         for edge in node["variants"]["edges"]
     ]
@@ -136,7 +139,7 @@ query OMMCProductById($id: ID!) {{
       edges {{ node {{ id title ruleSet {{ appliedDisjunctively }} }} }}
     }}
     variants(first: {VARIANTS_PER_PRODUCT}) {{
-      edges {{ node {{ id title sku barcode }} }}
+      edges {{ node {{ id title sku barcode selectedOptions {{ name value }} }} }}
     }}
 {chr(10).join(
     f'    {_metafield_alias(spec)}: metafield(namespace: "{spec.namespace}", key: "{spec.key}") {{ value }}'

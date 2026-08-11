@@ -4,54 +4,53 @@ A backup captures ONLY the pre-change value of each CSV column this tool
 is about to write for each affected product — enough to build a synthetic
 "restore" CSV row per product for rollback, using the same diff engine
 that validates a normal edited CSV.
+
+A backup always lives at <run_dir>/backup.json, alongside that same run's
+planned diff and itemized mutation results (see cli.py's apply/rollback
+commands) — never git, and never scattered across multiple directories.
 """
 from __future__ import annotations
 
 import json
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
 from pathlib import Path
 
-from catalog_admin.config import DEFAULT_OUTPUT_DIR
 from catalog_admin.diff import ProductChangeSet
 from catalog_admin.models import ProductRecord
 
-BACKUPS_DIR = DEFAULT_OUTPUT_DIR / "backups"
+BACKUP_FILENAME = "backup.json"
 
 
 @dataclass
 class ProductBackupEntry:
     product_id: str
     title: str
-    old_values: dict[str, str]  # CSV column name -> value before this apply
+    old_values: dict[str, str]  # CSV column name -> value before this apply/rollback
 
 
 @dataclass
 class Backup:
-    backup_id: str
+    run_id: str
     created_at: str
     store: str
     input_file: str
     entries: list[ProductBackupEntry] = field(default_factory=list)
 
-    def path(self, backups_dir: Path = BACKUPS_DIR) -> Path:
-        return backups_dir / f"{self.backup_id}.json"
-
-    def save(self, backups_dir: Path = BACKUPS_DIR) -> Path:
-        backups_dir.mkdir(parents=True, exist_ok=True)
-        path = self.path(backups_dir)
+    def save(self, run_dir: Path) -> Path:
+        run_dir.mkdir(parents=True, exist_ok=True)
+        path = run_dir / BACKUP_FILENAME
         path.write_text(json.dumps(asdict(self), indent=2))
         return path
 
     @classmethod
-    def load(cls, backup_id: str, backups_dir: Path = BACKUPS_DIR) -> "Backup":
-        path = backups_dir / f"{backup_id}.json"
+    def load(cls, run_dir: Path) -> "Backup":
+        path = run_dir / BACKUP_FILENAME
         if not path.exists():
-            raise FileNotFoundError(f"No backup found with id {backup_id!r} at {path}")
+            raise FileNotFoundError(f"No backup found at {path}")
         payload = json.loads(path.read_text())
         entries = [ProductBackupEntry(**e) for e in payload["entries"]]
         return cls(
-            backup_id=payload["backup_id"],
+            run_id=payload["run_id"],
             created_at=payload["created_at"],
             store=payload["store"],
             input_file=payload["input_file"],
@@ -73,7 +72,3 @@ def build_entry(changeset: ProductChangeSet, live: ProductRecord) -> ProductBack
         old_values[mc.full_key] = mc.old_value
 
     return ProductBackupEntry(product_id=live.product_id, title=live.title, old_values=old_values)
-
-
-def new_backup_id() -> str:
-    return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")

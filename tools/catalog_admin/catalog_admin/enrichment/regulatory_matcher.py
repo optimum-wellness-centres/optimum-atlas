@@ -26,6 +26,43 @@ MIN_CANDIDATE_CONFIDENCE = 0.5
 
 _NPN_RE = re.compile(r"\b(?:NPN\s*[:#]?\s*)?(\d{8})\b", re.IGNORECASE)
 
+# Heuristic, deliberately biased toward inclusion: missing a real supplement
+# just means it doesn't get enrichment attention (recoverable later);
+# wrongly including a non-supplement is harmless since matching against
+# Health Canada candidates would simply find nothing and report
+# "Supplier data only" — this never invents or assigns data on its own.
+_SUPPLEMENT_CATEGORY_KEYWORDS = ("vitamins & supplements", "dietary supplement", "herbal supplement")
+_SUPPLEMENT_PRODUCT_TYPE_KEYWORDS = (
+    "supplement", "vitamin", "probiotic", "protein", "collagen", "creatine",
+    "electrolyte", "amino acid", "omega", "multivitamin", "greens",
+)
+_SUPPLEMENT_TAG_KEYWORDS = ("supplement", "vitamins", "probiotics", "nhp")
+
+
+def is_likely_supplement(product: ProductRecord) -> bool:
+    """Should NPN/regulatory enrichment even be attempted for this product?
+
+    Non-supplement retail products (red-light devices, braces, exercise
+    equipment, etc.) should skip Health Canada matching entirely rather
+    than being run through it pointlessly.
+    """
+    if product.metafields.get("supplement.npn", "").strip():
+        return True
+
+    category = product.category.lower()
+    if any(kw in category for kw in _SUPPLEMENT_CATEGORY_KEYWORDS):
+        return True
+
+    product_type = product.product_type.lower()
+    if any(kw in product_type for kw in _SUPPLEMENT_PRODUCT_TYPE_KEYWORDS):
+        return True
+
+    tags_lower = " ".join(product.tags).lower()
+    if any(kw in tags_lower for kw in _SUPPLEMENT_TAG_KEYWORDS):
+        return True
+
+    return False
+
 
 def extract_npn_from_text(text: str) -> str | None:
     """Look for an 8-digit NPN already present in supplier copy (e.g. description)."""

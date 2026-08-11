@@ -15,6 +15,7 @@ import re
 from dataclasses import dataclass
 from datetime import date
 from enum import Enum
+from html.parser import HTMLParser
 from urllib.parse import urlparse
 
 from catalog_admin import metafields as metafields_schema
@@ -32,6 +33,55 @@ from catalog_admin.protected import protected_collection_membership
 PRODUCT_GID_RE = re.compile(r"^gid://shopify/Product/\d+$")
 TITLE_MAX_LENGTH = 255  # Shopify-enforced hard limit on Product.title
 NPN_RE = re.compile(r"^[0-9]{8}$")
+
+# HTML5 void elements never require (or get) a matching closing tag.
+_VOID_ELEMENTS = frozenset({
+    "area", "base", "br", "col", "embed", "hr", "img", "input",
+    "link", "meta", "param", "source", "track", "wbr",
+})
+
+
+class _TagBalanceChecker(HTMLParser):
+    """Catches broken tag NESTING (mismatched/unclosed tags), not full HTML5
+    validity — Shopify tolerates plenty of loose markup, so this only flags
+    the kind of breakage that risks visibly corrupting the storefront.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.stack: list[str] = []
+        self.issues: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: object) -> None:
+        if tag not in _VOID_ELEMENTS:
+            self.stack.append(tag)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in _VOID_ELEMENTS:
+            return
+        if not self.stack:
+            self.issues.append(f"closing tag </{tag}> with no matching open tag")
+            return
+        if self.stack[-1] == tag:
+            self.stack.pop()
+        elif tag in self.stack:
+            while self.stack and self.stack[-1] != tag:
+                self.issues.append(f"<{self.stack[-1]}> was never closed before </{tag}>")
+                self.stack.pop()
+            if self.stack:
+                self.stack.pop()
+        else:
+            self.issues.append(f"closing tag </{tag}> does not match any open tag")
+
+
+def find_html_issues(html: str) -> list[str]:
+    checker = _TagBalanceChecker()
+    checker.feed(html)
+    checker.close()
+    issues = list(checker.issues)
+    if checker.stack:
+        issues.append(f"unclosed tag(s): {', '.join(checker.stack)}")
+    return issues
 
 # Soft, non-Shopify-enforced merchandising guidance, not a hard API limit —
 # kept as warnings only. Shopify does not publicly document a strict
@@ -70,6 +120,7 @@ class StaleProduct:
     product_id: str
     exported_updated_at: str
     live_updated_at: str
+    reason: str = "updatedAt"  # "updatedAt", "editable_fields_hash", or "both"
 
 
 @dataclass
@@ -180,8 +231,24 @@ def _validate_row(
     issues.extend(_validate_url(row_number, product_id, row))
     issues.extend(_validate_date(row_number, product_id, row))
     issues.extend(_validate_regulatory_status(row_number, product_id, row))
+    issues.extend(_validate_description_html(row_number, product_id, row))
 
     return issues
+
+
+def _validate_description_html(
+    row_number: int, product_id: str, row: dict[str, str]
+) -> list[ValidationIssue]:
+    raw = row.get("description_html", "")
+    if not raw.strip() or is_clear_sentinel(raw):
+        return []
+    return [
+        ValidationIssue(
+            row_number, product_id, "description_html", Severity.ERROR,
+            f"Malformed HTML: {issue}",
+        )
+        for issue in find_html_issues(raw)
+    ]
 
 
 def _validate_npn(row_number: int, product_id: str, row: dict[str, str]) -> list[ValidationIssue]:
@@ -246,13 +313,15 @@ def _validate_regulatory_status(
     return []
 
 
+_STALENESS_METADATA_COLUMNS = frozenset({"shopify_updated_at", "editable_fields_hash"})
+
+
 def _find_protected_changes(
-    row_number: int, row: dict[str, str], live: ProductRecord
+    row_number: int, row: dict[str, str], live: ProductRecord, live_row: dict[str, str]
 ) -> list[ProtectedFieldChange]:
-    live_row = live.to_csv_row()
     changes = []
     for field_name in READONLY_COLUMNS:
-        if field_name == "shopify_updated_at":
+        if field_name in _STALENESS_METADATA_COLUMNS:
             continue  # staleness is tracked separately, not as a "protected change"
         csv_value = row.get(field_name, "")
         live_value = live_row.get(field_name, "")
@@ -342,13 +411,34 @@ def validate(
             )
             continue
 
-        protected_changes.extend(_find_protected_changes(row_number, row, live))
+        live_row = live.to_csv_row()
+
+        row_protected_changes = _find_protected_changes(row_number, row, live, live_row)
+        protected_changes.extend(row_protected_changes)
+        for change in row_protected_changes:
+            issues.append(
+                ValidationIssue(
+                    row_number, product_id, change.field, Severity.ERROR,
+                    f"{change.field} is a protected/read-only reference field "
+                    f"(CSV has {change.csv_value!r}, live is {change.live_value!r}) — "
+                    "this tool never writes to it. Restore this cell to the live "
+                    "value or leave it untouched.",
+                )
+            )
         issues.extend(_check_hard_protected_product(row_number, row, live))
 
         exported_updated_at = row.get("shopify_updated_at", "").strip()
-        if exported_updated_at and exported_updated_at != live.updated_at:
+        exported_hash = row.get("editable_fields_hash", "").strip()
+        updated_at_differs = bool(exported_updated_at) and exported_updated_at != live.updated_at
+        hash_differs = bool(exported_hash) and exported_hash != live_row.get("editable_fields_hash", "")
+        if updated_at_differs or hash_differs:
+            reason = (
+                "both" if updated_at_differs and hash_differs
+                else "editable_fields_hash" if hash_differs
+                else "updatedAt"
+            )
             stale.append(
-                StaleProduct(row_number, product_id, exported_updated_at, live.updated_at)
+                StaleProduct(row_number, product_id, exported_updated_at, live.updated_at, reason=reason)
             )
 
     return ValidationReport(issues=issues, protected_field_changes=protected_changes, stale_products=stale)

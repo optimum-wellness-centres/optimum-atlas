@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import dataclasses
 import io
 
 from catalog_admin.models import (
@@ -8,6 +9,8 @@ from catalog_admin.models import (
     CLEAR_SENTINEL,
     EDITABLE_COLUMNS,
     READONLY_COLUMNS,
+    VariantRef,
+    compute_editable_hash,
     is_clear_sentinel,
     parse_collection_titles,
     parse_tags,
@@ -57,3 +60,57 @@ def test_clear_sentinel_semantics():
     assert not is_clear_sentinel("")
     assert not is_clear_sentinel("some value")
     assert CLEAR_SENTINEL == "__CLEAR__"
+
+
+def test_is_collective_detects_tag_case_insensitively(live_product):
+    assert live_product.is_collective is False
+    tagged = dataclasses.replace(live_product, tags=[*live_product.tags, "Shopify Collective"])
+    assert tagged.is_collective is True
+    tagged_lower = dataclasses.replace(live_product, tags=["shopify collective"])
+    assert tagged_lower.is_collective is True
+
+
+def test_variant_caution_ignores_pack_size_only_variance(live_product):
+    variants = [
+        VariantRef(id="v1", title="30 Capsules", sku="A30", barcode="", options=(("Size", "30 Capsules"),)),
+        VariantRef(id="v2", title="60 Capsules", sku="A60", barcode="", options=(("Size", "60 Capsules"),)),
+    ]
+    product = dataclasses.replace(live_product, variants=variants)
+    assert product.variant_regulatory_caution == ""
+
+
+def test_variant_caution_flags_flavor_variance(live_product):
+    variants = [
+        VariantRef(id="v1", title="Vanilla", sku="A1", barcode="", options=(("Flavor", "Vanilla"),)),
+        VariantRef(id="v2", title="Chocolate", sku="A2", barcode="", options=(("Flavor", "Chocolate"),)),
+    ]
+    product = dataclasses.replace(live_product, variants=variants)
+    caution = product.variant_regulatory_caution
+    assert "flavour" in caution.lower()
+    assert "Vanilla" in caution and "Chocolate" in caution
+
+
+def test_variant_caution_flags_strength_variance(live_product):
+    variants = [
+        VariantRef(id="v1", title="250mg", sku="A1", barcode="", options=(("Strength", "250mg"),)),
+        VariantRef(id="v2", title="500mg", sku="A2", barcode="", options=(("Strength", "500mg"),)),
+    ]
+    product = dataclasses.replace(live_product, variants=variants)
+    caution = product.variant_regulatory_caution
+    assert "strength" in caution.lower() or "dose" in caution.lower()
+    assert "250" in caution and "500" in caution
+
+
+def test_editable_hash_changes_only_when_editable_fields_change(live_product):
+    row = live_product.to_csv_row()
+    same_row = live_product.to_csv_row()
+    assert row["editable_fields_hash"] == same_row["editable_fields_hash"]
+
+    edited = dict(row)
+    edited["title"] = "A different title"
+    assert compute_editable_hash(edited) != row["editable_fields_hash"]
+
+    # Changing a read-only reference field must NOT change the hash.
+    protected_only = dict(row)
+    protected_only["sku_reference"] = "SOMETHING-ELSE"
+    assert compute_editable_hash(protected_only) == row["editable_fields_hash"]

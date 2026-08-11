@@ -1,6 +1,9 @@
 """catalog_admin CLI entry point."""
 from __future__ import annotations
 
+import csv
+import dataclasses
+import json
 import sys
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -12,17 +15,26 @@ from rich.console import Console
 
 from catalog_admin import backup as backup_mod
 from catalog_admin import collections as collections_mod
+from catalog_admin import content_quality
 from catalog_admin import diff as diff_mod
 from catalog_admin import importer as importer_mod
 from catalog_admin import metafields
 from catalog_admin import products as products_mod
 from catalog_admin.auth import AuthError, TokenManager
-from catalog_admin.config import DEFAULT_OUTPUT_DIR, Config, ConfigError, load_config
+from catalog_admin.enrichment.health_canada import LNHPDClient
+from catalog_admin.enrichment.pipeline import SKIPPED_PROTECTED, enrich_catalog, summarize_outcomes
+from catalog_admin.enrichment.regulatory_matcher import (
+    NEEDS_REVIEW,
+    NOT_APPLICABLE,
+    SUPPLIER_DATA_ONLY,
+    VERIFIED,
+)
+from catalog_admin.config import DEFAULT_OUTPUT_DIR, DEFAULT_RUNS_DIR, Config, ConfigError, load_config
 from catalog_admin.csv_io import fetch_live_products_for_rows, read_csv
 from catalog_admin.diff import ProductChangeSet
 from catalog_admin.exporter import write_csv
-from catalog_admin.models import ProductRecord
-from catalog_admin.reporting import RunLog, utc_now_iso
+from catalog_admin.models import CLEAR_SENTINEL, CSV_COLUMNS, ProductRecord
+from catalog_admin.reporting import RunLog, new_run_dir, utc_now_iso
 from catalog_admin.shopify_client import ShopifyClient, ShopifyGraphQLError, ShopifyHTTPError
 
 app = typer.Typer(
@@ -200,27 +212,44 @@ def export(
     page_size: int = typer.Option(
         products_mod.DEFAULT_PAGE_SIZE, help="Products fetched per GraphQL page."
     ),
+    quality_report: bool = typer.Option(
+        True,
+        help="Also write a content-quality triage report (French copy, weak "
+        "descriptions, formatting junk, etc.) alongside the CSV.",
+    ),
 ) -> None:
     """Export the full live catalogue to a clean CSV for LLM/bulk editing."""
     with _client() as client:
         config = load_config()
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         if output is None:
-            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
             output = DEFAULT_OUTPUT_DIR / f"catalog_export_{stamp}.csv"
 
         console.print(f"Fetching products from {config.store_domain} ...")
         products = list(products_mod.fetch_all_products(client, page_size=page_size))
         count = write_csv(products, output)
 
+        report_path = None
+        flagged_count = 0
+        if quality_report:
+            flags = [content_quality.analyze_product(p) for p in products]
+            flagged_count = sum(1 for f in flags if f.has_any)
+            report_path = DEFAULT_OUTPUT_DIR / f"content_quality_{stamp}.txt"
+            report_path.write_text(content_quality.build_report(products))
+
         run_log = RunLog(
             operation="export",
             store=config.store_domain,
             output_file=str(output),
-            counts={"products_exported": count},
+            counts={"products_exported": count, "content_quality_flagged": flagged_count},
         )
         log_path = run_log.write()
 
     console.print(f"[green]Exported {count} products to {output}[/green]")
+    if report_path is not None:
+        console.print(
+            f"Content-quality triage: {flagged_count} product(s) flagged — see {report_path}"
+        )
     console.print(f"Run log: {log_path}")
 
 
@@ -304,15 +333,24 @@ def _commit_changesets(
     client: ShopifyClient,
     changesets: list[ProductChangeSet],
     live_products: dict[str, ProductRecord],
+    run_id: str,
+    run_dir: Path,
     store: str,
     input_file: str,
 ) -> tuple[backup_mod.Backup, list[importer_mod.MutationResult]]:
-    """Back up pre-change values, then write every changeset. Never partial-skips
-    within a single product: all mutations for a product are attempted and every
-    outcome (success or failure) is recorded.
+    """Back up pre-change values, then write every changeset, into `run_dir`.
+
+    Every artifact from this commit — backup.json, mutation_results.json,
+    and (written by the caller) diff.txt / summary.json — lands in the same
+    directory, so nothing about what happened has to be pieced together
+    from scattered files or inferred from aggregate counts.
+
+    Never partial-skips within a single product: all mutations for a
+    product are attempted and every outcome (success or failure) is
+    recorded, itemized, not just counted.
     """
     backup = backup_mod.Backup(
-        backup_id=backup_mod.new_backup_id(),
+        run_id=run_id,
         created_at=utc_now_iso(),
         store=store,
         input_file=input_file,
@@ -320,11 +358,16 @@ def _commit_changesets(
             backup_mod.build_entry(cs, live_products[cs.product_id]) for cs in changesets
         ],
     )
-    backup.save()
+    backup.save(run_dir)
 
     all_results: list[importer_mod.MutationResult] = []
     for changeset in changesets:
         all_results.extend(importer_mod.apply_changeset(client, changeset))
+
+    (run_dir / "mutation_results.json").write_text(
+        json.dumps([dataclasses.asdict(r) for r in all_results], indent=2)
+    )
+
     return backup, all_results
 
 
@@ -428,18 +471,20 @@ def apply(
                 console.print("Aborted; nothing written.")
                 raise typer.Exit(code=1)
 
+        run_id, run_dir = new_run_dir("apply")
+        (run_dir / "diff.txt").write_text(diff_mod.render_detail_report(result))
+
         backup, mutation_results = _commit_changesets(
-            client, committable, live_products, config.store_domain, str(csv_path)
+            client, committable, live_products, run_id, run_dir, config.store_domain, str(csv_path)
         )
         _print_mutation_results(mutation_results)
-        console.print(f"Backup saved: {backup.path()}")
 
         failures = [r for r in mutation_results if not r.success]
         run_log = RunLog(
             operation="apply",
             store=config.store_domain,
             input_file=str(csv_path),
-            backup_path=str(backup.path()),
+            backup_path=str(run_dir / "backup.json"),
             committed=True,
             counts={
                 "products_committed": len(committable),
@@ -453,8 +498,10 @@ def apply(
                 for r in failures
             ],
         )
-        log_path = run_log.write()
-        console.print(f"Run log: {log_path}")
+        run_log.write_to(run_dir / "summary.json")
+
+        console.print(f"\n[bold]Run directory: {run_dir}[/bold]  (backup, diff, and mutation results)")
+        console.print(f"To undo this run: python -m catalog_admin rollback {run_id}")
 
         if failures:
             raise typer.Exit(code=1)
@@ -462,19 +509,41 @@ def apply(
 
 @app.command()
 def rollback(
-    backup_id: str = typer.Argument(..., help="Backup ID (timestamp) to restore, e.g. 20260810T191500Z."),
+    run_id: str = typer.Argument(
+        ..., help="Run ID to restore, e.g. apply_20260810T191500Z (printed after a commit)."
+    ),
     commit: bool = typer.Option(False, "--commit", help="Actually write the rollback. Defaults to dry-run."),
     yes: bool = typer.Option(False, "--yes", "-y", help="Skip the interactive confirmation prompt."),
 ) -> None:
-    """Restore the pre-change values recorded in a backup. Dry-run by default."""
+    """Restore the pre-change values recorded in a run's backup. Dry-run by default.
+
+    Reads runs/<run_id>/backup.json, then re-diffs it against FRESH live
+    state before proposing anything — it never assumes the original commit's
+    mutations all succeeded; if a product was never actually changed (e.g.
+    its mutation failed), the fresh diff naturally finds nothing to restore
+    for it.
+    """
+    source_run_dir = DEFAULT_RUNS_DIR / run_id
     try:
-        loaded = backup_mod.Backup.load(backup_id)
+        loaded = backup_mod.Backup.load(source_run_dir)
     except FileNotFoundError as exc:
         err_console.print(f"[red]{exc}[/red]")
         raise typer.Exit(code=1)
 
+    # A blank cell means "leave unchanged" everywhere in this tool, so a
+    # recorded old_value of "" (the field was empty pre-commit) must become
+    # the explicit __CLEAR__ sentinel here — otherwise it would silently be
+    # read as "nothing to restore" instead of "restore it to empty".
+    def _restore_value(value: str) -> str:
+        return CLEAR_SENTINEL if value == "" else value
+
     synthetic_rows = [
-        {"shopify_product_id": entry.product_id, **entry.old_values} for entry in loaded.entries
+        {
+            **{col: "" for col in CSV_COLUMNS},
+            "shopify_product_id": entry.product_id,
+            **{k: _restore_value(v) for k, v in entry.old_values.items()},
+        }
+        for entry in loaded.entries
     ]
 
     with _client() as client:
@@ -484,7 +553,7 @@ def rollback(
         result = diff_mod.compute_diff(synthetic_rows, collection_map, live_products)
 
         summary = diff_mod.summarize(result)
-        console.print(f"Rollback of backup {backup_id} ({len(loaded.entries)} product(s) recorded)\n")
+        console.print(f"Rollback of {run_id} ({len(loaded.entries)} product(s) recorded)\n")
         console.print(diff_mod.render_summary(summary))
 
         if result.validation.errors:
@@ -512,18 +581,21 @@ def rollback(
                 console.print("Aborted; nothing written.")
                 raise typer.Exit(code=1)
 
+        new_run_id, new_dir = new_run_dir("rollback")
+        (new_dir / "diff.txt").write_text(diff_mod.render_detail_report(result))
+
         new_backup, mutation_results = _commit_changesets(
-            client, committable, live_products, config.store_domain, f"rollback:{backup_id}"
+            client, committable, live_products, new_run_id, new_dir,
+            config.store_domain, f"rollback:{run_id}",
         )
         _print_mutation_results(mutation_results)
-        console.print(f"Pre-rollback state saved to new backup: {new_backup.path()}")
 
         failures = [r for r in mutation_results if not r.success]
         RunLog(
             operation="rollback",
             store=config.store_domain,
-            input_file=f"rollback:{backup_id}",
-            backup_path=str(new_backup.path()),
+            input_file=f"rollback:{run_id}",
+            backup_path=str(new_dir / "backup.json"),
             committed=True,
             counts={
                 "products_restored": len(committable),
@@ -534,7 +606,9 @@ def rollback(
                 {"product_id": r.product_id, "mutation": r.mutation, "error": "; ".join(r.errors)}
                 for r in failures
             ],
-        ).write()
+        ).write_to(new_dir / "summary.json")
+
+        console.print(f"\n[bold]Run directory: {new_dir}[/bold]  (pre-rollback state is itself backed up here)")
 
         if failures:
             raise typer.Exit(code=1)
@@ -599,18 +673,73 @@ def schema_create() -> None:
 
 @enrich_app.command("regulatory")
 def enrich_regulatory(
-    csv_path: Path = typer.Argument(..., help="CSV to enrich with Health Canada regulatory data."),
+    output: Path = typer.Option(
+        None, "--output", "-o",
+        help="Proposal CSV output path. Defaults to output/regulatory_enrichment_<timestamp>.csv",
+    ),
+    page_size: int = typer.Option(
+        products_mod.DEFAULT_PAGE_SIZE, help="Products fetched per GraphQL page."
+    ),
 ) -> None:
-    """Not implemented yet. See catalog_admin/enrichment/ for the architecture in place."""
-    err_console.print(
-        "[yellow]enrich regulatory is not implemented yet.[/yellow]\n\n"
-        "The matching logic (catalog_admin/enrichment/regulatory_matcher.py) and data "
-        "model (catalog_admin/enrichment/models.py) are in place and unit-tested, but "
-        "no Health Canada API client is wired up (catalog_admin/enrichment/health_canada.py "
-        "is a documented interface only). Populate supplement.*/compliance.* fields "
-        "manually (or via LLM-assisted CSV editing) and 'apply' them for now."
+    """Scan the live catalogue and propose Health Canada regulatory data.
+
+    Read-only with respect to Shopify — writes a proposal CSV in the same
+    shape 'export' produces (only the supplement.*/compliance.* columns are
+    ever populated; everything else is blank/unchanged). Nothing is written
+    to Shopify by this command. Review the output, then run 'diff' and
+    'apply' on it like any edited CSV.
+
+    Only products classified as likely supplements/NHPs are looked up.
+    Only an exact NPN match (from an existing supplement.npn value, or one
+    found in the product's own description text) can produce a "Verified"
+    result — Health Canada's public API has no name/brand search, so a
+    product with no discoverable NPN is marked "Needs review", never guessed.
+    """
+    with _client() as client:
+        config = load_config()
+        console.print(f"Fetching products from {config.store_domain} ...")
+        products = list(products_mod.fetch_all_products(client, page_size=page_size))
+
+    console.print(f"Looking up Health Canada regulatory data for likely supplements ...")
+    with LNHPDClient() as hc_client:
+        rows, outcomes = enrich_catalog(products, hc_client)
+
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    if output is None:
+        output = DEFAULT_OUTPUT_DIR / f"regulatory_enrichment_{stamp}.csv"
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with output.open("w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=CSV_COLUMNS)
+        writer.writeheader()
+        writer.writerows(rows)
+
+    counts = summarize_outcomes(outcomes)
+    console.print(f"\n[bold]{len(products)} products scanned[/bold]")
+    for status in (VERIFIED, NEEDS_REVIEW, NOT_APPLICABLE, SUPPLIER_DATA_ONLY, SKIPPED_PROTECTED):
+        console.print(f"  {status}: {counts.get(status, 0)}")
+
+    needs_review = [o for o in outcomes if o.status == NEEDS_REVIEW]
+    if needs_review:
+        console.print(f"\n[yellow]{len(needs_review)} product(s) need manual review:[/yellow]")
+        for o in needs_review[:20]:
+            console.print(f"  {o.title} ({o.product_id}): {o.note}")
+        if len(needs_review) > 20:
+            console.print(f"  ... and {len(needs_review) - 20} more (see the CSV)")
+
+    RunLog(
+        operation="enrich_regulatory",
+        store=config.store_domain,
+        output_file=str(output),
+        counts={"products_scanned": len(products), **counts},
+    ).write()
+
+    console.print(f"\n[bold]Proposal CSV: {output}[/bold]")
+    console.print(
+        "Nothing has been written to Shopify. Review the CSV (especially any "
+        "'Needs review' rows), then run:\n"
+        f"  python -m catalog_admin diff {output}\n"
+        f"  python -m catalog_admin apply {output} --commit"
     )
-    raise typer.Exit(code=2)
 
 
 def main() -> None:

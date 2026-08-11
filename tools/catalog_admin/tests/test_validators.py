@@ -94,12 +94,18 @@ def test_last_verified_must_be_iso_date(live_product, collection_map):
     assert not any(i.field == "compliance.last_verified" for i in report.errors)
 
 
-def test_protected_field_tamper_is_detected_but_not_an_error(live_product, collection_map):
+def test_protected_field_tamper_fails_validation(live_product, collection_map):
     row = make_row(live_product, sku_reference="TAMPERED-SKU")
     report = validate([row], collection_map, {live_product.product_id: live_product})
-    assert report.errors == []  # protected changes never block validation
+    # Reported both as a protected-field change (for the diff summary's
+    # dedicated count) AND as a blocking validation error — an attempted
+    # change to a read-only reference field must fail validation, not just
+    # be noted.
     assert len(report.protected_field_changes) == 1
     assert report.protected_field_changes[0].field == "sku_reference"
+    assert any(
+        i.field == "sku_reference" and "protected/read-only" in i.message for i in report.errors
+    )
 
 
 def test_stale_product_detected_when_live_updated_at_differs(live_product, collection_map):
@@ -111,6 +117,23 @@ def test_stale_product_detected_when_live_updated_at_differs(live_product, colle
 
 def test_not_stale_when_updated_at_matches(live_product, collection_map):
     row = make_row(live_product)  # exported updated_at == live updated_at
+    report = validate([row], collection_map, {live_product.product_id: live_product})
+    assert report.stale_products == []
+
+
+def test_stale_detected_via_hash_even_when_updated_at_matches(live_product, collection_map):
+    # Simulates a case where updatedAt didn't change but an editable field
+    # did (or the export/live snapshot otherwise diverged) — the hash check
+    # is a second, independent signal, not just a duplicate of updatedAt.
+    row = make_row(live_product, editable_fields_hash="not-the-real-hash")
+    report = validate([row], collection_map, {live_product.product_id: live_product})
+    assert len(report.stale_products) == 1
+    assert report.stale_products[0].reason == "editable_fields_hash"
+
+
+def test_not_stale_when_hash_and_updated_at_both_match(live_product, collection_map):
+    row = make_row(live_product)
+    assert row["editable_fields_hash"] == live_product.to_csv_row()["editable_fields_hash"]
     report = validate([row], collection_map, {live_product.product_id: live_product})
     assert report.stale_products == []
 
@@ -169,3 +192,43 @@ def test_unprotected_product_is_unaffected_by_protected_collection_check(live_pr
     row = make_row(live_product, title="Ordinary edit")
     report = validate([row], collection_map, {live_product.product_id: live_product})
     assert not any("protected collection" in i.message for i in report.errors)
+
+
+def test_well_formed_html_passes(live_product, collection_map):
+    row = make_row(
+        live_product,
+        description_html="<p>A <strong>great</strong> product.</p><ul><li>One</li><li>Two</li></ul>",
+    )
+    report = validate([row], collection_map, {live_product.product_id: live_product})
+    assert not any(i.field == "description_html" for i in report.errors)
+
+
+def test_html_with_void_elements_passes(live_product, collection_map):
+    row = make_row(live_product, description_html="<p>Line one<br>Line two</p><img src='x.jpg'><hr>")
+    report = validate([row], collection_map, {live_product.product_id: live_product})
+    assert not any(i.field == "description_html" for i in report.errors)
+
+
+def test_unclosed_tag_is_an_error(live_product, collection_map):
+    row = make_row(live_product, description_html="<p>Unclosed paragraph <strong>bold text")
+    report = validate([row], collection_map, {live_product.product_id: live_product})
+    assert any(i.field == "description_html" and i.severity == Severity.ERROR for i in report.errors)
+
+
+def test_mismatched_closing_tag_is_an_error(live_product, collection_map):
+    row = make_row(live_product, description_html="<p><strong>bold</p></strong>")
+    report = validate([row], collection_map, {live_product.product_id: live_product})
+    assert any(i.field == "description_html" for i in report.errors)
+
+
+def test_stray_closing_tag_is_an_error(live_product, collection_map):
+    row = make_row(live_product, description_html="<p>Fine</p></div>")
+    report = validate([row], collection_map, {live_product.product_id: live_product})
+    assert any(i.field == "description_html" for i in report.errors)
+
+
+def test_blank_and_clear_description_html_skip_html_check(live_product, collection_map):
+    for value in ("", "__CLEAR__"):
+        row = make_row(live_product, description_html=value)
+        report = validate([row], collection_map, {live_product.product_id: live_product})
+        assert not any(i.field == "description_html" for i in report.errors)
