@@ -67,6 +67,17 @@ def test_is_likely_supplement_true_for_supplement_category(live_product):
     assert is_likely_supplement(product) is True
 
 
+def test_is_likely_supplement_true_for_pre_workout_product_type(live_product):
+    product = dataclasses.replace(
+        live_product,
+        category="",
+        product_type="Stimulant Pre-Workout",
+        tags=["sports-nutrition", "pre-workout"],
+        metafields={},
+    )
+    assert is_likely_supplement(product) is True
+
+
 def test_is_likely_supplement_false_for_equipment(live_product):
     product = dataclasses.replace(
         live_product,

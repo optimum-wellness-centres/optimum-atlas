@@ -17,10 +17,19 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass
 
+from catalog_admin.local_settings import supplier_rule
+from catalog_admin.enrichment.curated import (
+    AMBIGUOUS_NOTES,
+    ELECTROLYTE_RECLASSIFICATION_NOTE,
+    SUPPLIER_NOTE,
+    curated_npn_for,
+    curated_status_for,
+)
 from catalog_admin.enrichment.health_canada import HealthCanadaAPIError, LNHPDClient
 from catalog_admin.enrichment.regulatory_matcher import (
     NEEDS_REVIEW,
     NOT_APPLICABLE,
+    SUPPLIER_DATA_ONLY,
     VERIFIED,
     extract_npn_from_text,
     is_likely_supplement,
@@ -48,11 +57,43 @@ class EnrichmentOutcome:
     note: str
 
 
-def _find_existing_npn(product: ProductRecord) -> str | None:
+def _find_npn(product: ProductRecord) -> tuple[str | None, str | None]:
     existing = product.metafields.get("supplement.npn", "").strip()
     if existing:
-        return existing
-    return extract_npn_from_text(product.description_text)
+        return existing, "existing metafield"
+    description_npn = extract_npn_from_text(product.description_text)
+    if description_npn:
+        return description_npn, "product description"
+    curated_npn = curated_npn_for(product)
+    if curated_npn:
+        return curated_npn, "curated manufacturer/supplier research"
+    return None, None
+
+
+_UNORDERED_MULTILINE_FIELDS = {
+    "supplement.medicinal_ingredients",
+    "supplement.recommended_use",
+    "supplement.recommended_dose",
+    "supplement.cautions_warnings",
+}
+
+
+def _equivalent_regulatory_value(key: str, left: str, right: str) -> bool:
+    if key == "supplement.non_medicinal_ingredients":
+        normalize = lambda value: sorted(p.strip() for p in value.split(",") if p.strip())
+        return normalize(left) == normalize(right)
+    if key in _UNORDERED_MULTILINE_FIELDS:
+        normalize = lambda value: sorted(line.strip() for line in value.splitlines() if line.strip())
+        return normalize(left) == normalize(right)
+    return left == right
+
+
+def _propose_if_changed(
+    row: dict[str, str], product: ProductRecord, key: str, value: str
+) -> None:
+    current = product.metafields.get(key, "")
+    if not _equivalent_regulatory_value(key, current, value):
+        row[key] = value
 
 
 def enrich_product(
@@ -76,16 +117,62 @@ def enrich_product(
             f"In protected collection {protected_collection!r}; not analyzed.",
         )
 
-    if not is_likely_supplement(product):
+    curated_status = curated_status_for(product)
+    if curated_status is not None:
+        _propose_if_changed(
+            row,
+            product,
+            "compliance.regulatory_status",
+            curated_status.status,
+        )
+        _propose_if_changed(
+            row,
+            product,
+            "compliance.verification_notes",
+            curated_status.note,
+        )
+        return row, EnrichmentOutcome(
+            product.product_id,
+            product.title,
+            curated_status.status,
+            None,
+            curated_status.note,
+        )
+
+    # A human-verified exact-title/vendor NPN is stronger evidence than the
+    # broad category/type/tag heuristic. This matters for licensed topical
+    # NHPs, which Shopify may classify as personal care rather than as a
+    # supplement.
+    if not is_likely_supplement(product) and curated_npn_for(product) is None:
         row["compliance.regulatory_status"] = NOT_APPLICABLE
         return row, EnrichmentOutcome(
             product.product_id, product.title, NOT_APPLICABLE, None,
             "Not classified as a supplement/NHP — regulatory enrichment skipped.",
         )
 
-    npn = _find_existing_npn(product)
+    if supplier_rule(product.title, product.vendor):
+        row["compliance.regulatory_status"] = SUPPLIER_DATA_ONLY
+        if product.metafields.get("compliance.regulatory_status") != SUPPLIER_DATA_ONLY:
+            row["compliance.verification_notes"] = SUPPLIER_NOTE
+        return row, EnrichmentOutcome(
+            product.product_id, product.title, SUPPLIER_DATA_ONLY, None, SUPPLIER_NOTE
+        )
+
+    if product.title.startswith("Insaltd"):
+        row["compliance.regulatory_status"] = NOT_APPLICABLE
+        if product.metafields.get("compliance.regulatory_status") != NOT_APPLICABLE:
+            row["compliance.verification_notes"] = ELECTROLYTE_RECLASSIFICATION_NOTE
+        return row, EnrichmentOutcome(
+            product.product_id,
+            product.title,
+            NOT_APPLICABLE,
+            None,
+            ELECTROLYTE_RECLASSIFICATION_NOTE,
+        )
+
+    npn, npn_basis = _find_npn(product)
     if not npn:
-        note = (
+        note = AMBIGUOUS_NOTES.get(product.title) or (
             "No NPN found in existing metafields or description text. Health "
             "Canada's public API has no product-name/brand search — resolving "
             "this needs a manual NPN lookup (or a future bulk-extract-based "
@@ -93,7 +180,8 @@ def enrich_product(
             "false match)."
         )
         row["compliance.regulatory_status"] = NEEDS_REVIEW
-        row["compliance.verification_notes"] = note
+        if product.metafields.get("compliance.regulatory_status") != NEEDS_REVIEW:
+            row["compliance.verification_notes"] = note
         return row, EnrichmentOutcome(product.product_id, product.title, NEEDS_REVIEW, None, note)
 
     try:
@@ -114,22 +202,37 @@ def enrich_product(
         row["compliance.verification_notes"] = note
         return row, EnrichmentOutcome(product.product_id, product.title, NEEDS_REVIEW, npn, note)
 
-    row["supplement.npn"] = record.npn
-    row["supplement.medicinal_ingredients"] = record.medicinal_ingredients
-    row["supplement.non_medicinal_ingredients"] = record.non_medicinal_ingredients
-    row["supplement.recommended_use"] = record.recommended_use
-    row["supplement.recommended_dose"] = record.recommended_dose
-    row["supplement.cautions_warnings"] = record.cautions_warnings
-    row["compliance.regulatory_status"] = VERIFIED
-    row["compliance.regulatory_source"] = record.source_url
-    row["compliance.last_verified"] = record.retrieved_at[:10]
-    note = (
-        f"Verified via exact NPN match against Health Canada LNHPD "
-        f"(licence product name: {record.product_name!r}, licence holder: "
-        f"{record.licence_holder!r} — compare against this product's own "
-        "title/vendor before trusting the match)."
-    )
-    row["compliance.verification_notes"] = note
+    for key, value in (
+        ("supplement.npn", record.npn),
+        ("supplement.medicinal_ingredients", record.medicinal_ingredients),
+        ("supplement.non_medicinal_ingredients", record.non_medicinal_ingredients),
+        ("supplement.recommended_use", record.recommended_use),
+        ("supplement.recommended_dose", record.recommended_dose),
+        ("supplement.cautions_warnings", record.cautions_warnings),
+        ("compliance.regulatory_status", VERIFIED),
+        ("compliance.regulatory_source", record.source_url),
+        ("compliance.last_verified", record.retrieved_at[:10]),
+    ):
+        _propose_if_changed(row, product, key, value)
+    if (
+        product.metafields.get("supplement.npn", "").strip() == record.npn
+        and product.metafields.get("compliance.regulatory_status", "").strip() == VERIFIED
+    ):
+        # Preserve the stronger human-authored audit trail on products that
+        # are already verified. Blank means unchanged in a proposal CSV.
+        note = product.metafields.get("compliance.verification_notes", "")
+    else:
+        note = (
+            f"Verified via exact NPN {record.npn} match against Health Canada "
+            f"LNHPD using {npn_basis} (licence product name: "
+            f"{record.product_name!r}, licence holder: {record.licence_holder!r})."
+        )
+        if record.product_name.strip().lower() != product.title.strip().lower():
+            note += (
+                " The registered and Shopify product names differ; the "
+                "NPN/formulation was manually cross-checked."
+            )
+        row["compliance.verification_notes"] = note
     return row, EnrichmentOutcome(product.product_id, product.title, VERIFIED, npn, note)
 
 

@@ -19,9 +19,8 @@ not listed on the App Store.
 4. Applies only the intended changes via the GraphQL Admin API, with a
    mandatory dry-run default, automatic backups before every write, and a
    rollback path.
-5. Leaves room to plug in Health Canada regulatory lookups and LLM-assisted
-   enrichment later without redesigning the export/diff/apply core
-   (see `catalog_admin/enrichment/` — architecture only, not implemented yet).
+5. Enriches known supplement products from Health Canada's live LNHPD API,
+   while keeping uncertain products in a conservative manual-review queue.
 
 ## What it will never touch
 
@@ -287,23 +286,25 @@ rollback is itself always undoable.
   one of the four allowed values, `compliance.regulatory_source` is a full
   `https://` URL, and `compliance.last_verified` is `YYYY-MM-DD`.
 
-## Regulatory/LLM enrichment (not implemented yet)
+## Regulatory enrichment
 
-`catalog_admin/enrichment/` contains the architecture for two future
-pieces, deliberately not wired into `export`/`diff`/`apply` yet:
+```bash
+python -m catalog_admin enrich regulatory
+```
 
-- **Health Canada regulatory matching** (`regulatory_matcher.py`, fully
-  implemented and unit-tested; `health_canada.py` is an interface only — no
-  live API client yet). Matching is conservative by design: an exact NPN
-  match is the only path to `Verified - Health Canada`; name/brand
-  similarity alone can only ever produce `Needs review`.
-- **LLM-assisted merchandising copy** (`llm_provider.py`, interface only).
-  Deliberately has no method for writing regulatory facts, certifications,
-  or allergen claims — those come only from verified Health Canada data or
-  a human, never from an LLM.
+Fetches the live catalogue, checks known NPNs against Health Canada's LNHPD,
+and writes a proposal CSV. The command is read-only with respect to Shopify;
+the proposal still goes through the normal `diff` and `apply` workflow.
 
-`python -m catalog_admin enrich regulatory <csv>` exists as a stub that
-explains this status rather than silently doing nothing.
+Matching is conservative: an exact NPN is the only path to
+`Verified - Health Canada`. NPNs may come from an existing metafield, supplier
+copy, or the human-verified registry in `enrichment/curated.py`; every one is
+looked up against the live Health Canada record before being proposed. Products
+without a confirmed NPN remain `Needs review`.
+
+`llm_provider.py` remains an unimplemented interface for future merchandising
+copy. It deliberately cannot write regulatory facts, certifications, or
+allergen claims.
 
 ## Tests
 

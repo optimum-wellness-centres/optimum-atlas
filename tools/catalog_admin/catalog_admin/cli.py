@@ -43,7 +43,7 @@ app = typer.Typer(
 )
 schema_app = typer.Typer(help="Inspect or create OMMC product metafield definitions.")
 app.add_typer(schema_app, name="schema")
-enrich_app = typer.Typer(help="Regulatory/LLM enrichment (architecture in place, not yet implemented).")
+enrich_app = typer.Typer(help="Health Canada regulatory enrichment and future LLM enrichment.")
 app.add_typer(enrich_app, name="enrich")
 
 console = Console()
@@ -690,10 +690,10 @@ def enrich_regulatory(
     'apply' on it like any edited CSV.
 
     Only products classified as likely supplements/NHPs are looked up.
-    Only an exact NPN match (from an existing supplement.npn value, or one
-    found in the product's own description text) can produce a "Verified"
-    result — Health Canada's public API has no name/brand search, so a
-    product with no discoverable NPN is marked "Needs review", never guessed.
+    Only an exact NPN match (from an existing value, the product description,
+    or the curated manufacturer/supplier research registry) can produce a
+    "Verified" result. Every curated NPN is still looked up live before it is
+    proposed. Products without a confirmed NPN are never guessed.
     """
     with _client() as client:
         config = load_config()

@@ -35,8 +35,12 @@ _SUPPLEMENT_CATEGORY_KEYWORDS = ("vitamins & supplements", "dietary supplement",
 _SUPPLEMENT_PRODUCT_TYPE_KEYWORDS = (
     "supplement", "vitamin", "probiotic", "protein", "collagen", "creatine",
     "electrolyte", "amino acid", "omega", "multivitamin", "greens",
+    "pre-workout", "pre workout", "stimulant",
 )
-_SUPPLEMENT_TAG_KEYWORDS = ("supplement", "vitamins", "probiotics", "nhp")
+_SUPPLEMENT_TAG_KEYWORDS = (
+    "supplement", "vitamins", "probiotics", "nhp", "pre-workout",
+    "pre workout", "sports-nutrition",
+)
 
 
 def is_likely_supplement(product: ProductRecord) -> bool:
