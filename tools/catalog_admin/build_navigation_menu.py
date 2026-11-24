@@ -49,6 +49,7 @@ def build_tree() -> list[dict]:
         heading("Featured", [
             link("Shop All", "/collections/shop-all-products"),
             link("Best Sellers", "/collections/best-sellers"),
+            link("Fall Sale", "/collections/fall-sale"),
             link("The Essentials", "/collections/our-picks"),
         ]),
         heading("Shop by person", [

@@ -129,6 +129,57 @@ CURATED_NPNS: dict[str, CuratedNPN] = {
     ),
     "Ceralin Forte": CuratedNPN("80047901", (UNYTII,), ("Metagenics",)),
 
+    # Metagenics products imported 2026-08-21. Every NPN below was found by
+    # downloading Health Canada's full public LNHPD product-licence dataset
+    # (https://health-products.canada.ca/api/natural-licences/productlicence/)
+    # and matching Metagenics Inc./Metagenics Canada records against the
+    # Shopify product name, then re-verified individually via lookup_by_npn
+    # (medicinal ingredients and recommended-use text cross-checked against
+    # the translated Shopify description). SulforaClear and Wellness
+    # Essentials Brain Health each had two plausible active NPNs from the
+    # bulk match alone; SulforaClear was resolved against the store's own
+    # product label (broccoli sprout/floret 1 mg + seed 5 mg sulforaphane
+    # glucosinolate, calcium 40 mg, phosphorus 31 mg -- matches 80135856
+    # exactly, not 80073737), and Wellness Essentials Brain Health's NPN was
+    # confirmed directly by the store owner.
+    "SulforaClear": CuratedNPN("80135856", (UNYTII,), ("Metagenics",)),
+    "Wellness Essentials Brain Health": CuratedNPN("80138177", (UNYTII,), ("Metagenics",)),
+    "Vitamin E + Selenium (Formerly E-400 Selenium)": CuratedNPN("80002399", (UNYTII,), ("Metagenics",)),
+    "FolaPro": CuratedNPN("80000549", (UNYTII,), ("Metagenics",)),
+    "Black Cohosh Plus": CuratedNPN("80028947", (UNYTII,), ("Metagenics",)),
+    "Indole-3-Carbinol (Formerly Meta I 3 C)": CuratedNPN("80039085", (UNYTII,), ("Metagenics",)),
+    "Zinc A.G.": CuratedNPN("80000498", (UNYTII,), ("Metagenics",)),
+    "SpectraZyme Betaine HCl + Pepsin (Formerly SpectraZyme METAGEST)": CuratedNPN(
+        "80041688", (UNYTII,), ("Metagenics",)
+    ),
+    "SpectraZyme GLUTEN DIGEST": CuratedNPN("80068377", (UNYTII,), ("Metagenics",)),
+    "Serenagen": CuratedNPN("80036469", (UNYTII,), ("Metagenics",)),
+    "MetaKids DHA": CuratedNPN("80034997", (UNYTII,), ("Metagenics",)),
+    "OsteoVantiv": CuratedNPN("80071711", (UNYTII,), ("Metagenics",)),
+    "Thyrosol": CuratedNPN("80084486", (UNYTII,), ("Metagenics",)),
+    "UltraGI Replenish": CuratedNPN("80120646", (UNYTII,), ("Metagenics",)),
+    "Testralin": CuratedNPN("80050252", (UNYTII,), ("Metagenics",)),
+    "Axis Endo": CuratedNPN("80104503", (UNYTII,), ("Metagenics",)),
+    "MetaRelax": CuratedNPN("80071174", (UNYTII,), ("Metagenics",)),
+    "BCAA Orange Mango Powder": CuratedNPN("80087717", (UNYTII,), ("Metagenics",)),
+    "MetaKids D3 Liquid": CuratedNPN("80040695", (UNYTII,), ("Metagenics",)),
+    "MetaKids Multivitamin (MetaKids Multi Soft Chew)": CuratedNPN(
+        "80087265", (UNYTII,), ("Metagenics",)
+    ),
+    "UltraFlora Baby Probiotic (MetaKids Baby Probiotic)": CuratedNPN(
+        "80060375", (UNYTII,), ("Metagenics",)
+    ),
+    "Magnesium L-Threonate (Formerly Mag L-Threonate)": CuratedNPN(
+        "80093126", (UNYTII,), ("Metagenics",)
+    ),
+    "EstroFactors": CuratedNPN("80094355", (UNYTII,), ("Metagenics",)),
+    "Soreness Relief": CuratedNPN("80143151", (UNYTII,), ("Metagenics",)),
+    "L-Carnitine": CuratedNPN("80094490", (UNYTII,), ("Metagenics",)),
+    "MetaSleep": CuratedNPN("80124671", (UNYTII,), ("Metagenics",)),
+    "Immune Active": CuratedNPN("80109002", (UNYTII,), ("Metagenics",)),
+    "Quercetin 500": CuratedNPN("80103952", (UNYTII,), ("Metagenics",)),
+    "Concentrated Ultra Prostagen": CuratedNPN("80103590", (UNYTII,), ("Metagenics",)),
+
     # XYMOGEN products imported through Unytii. Every number below was read
     # from the exact Canadian product label or the current manufacturer page,
     # then cross-checked against the live LNHPD licence record and formula.

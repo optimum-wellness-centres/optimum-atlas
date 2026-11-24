@@ -34,6 +34,7 @@ from catalog_admin.enrichment.regulatory_matcher import (
     extract_npn_from_text,
     is_likely_supplement,
 )
+from catalog_admin.content_quality import is_predominantly_french
 from catalog_admin.models import CSV_COLUMNS, ProductRecord
 from catalog_admin.protected import protected_collection_membership
 
@@ -202,6 +203,20 @@ def enrich_product(
         row["compliance.verification_notes"] = note
         return row, EnrichmentOutcome(product.product_id, product.title, NEEDS_REVIEW, npn, note)
 
+    # LNHPD returns text in the language the licence holder filed in, even
+    # with lang=en; several Quebec licensees filed French-only. Never propose
+    # French storefront text -- keep the live value and flag for translation.
+    french_fields = [
+        key
+        for key, value in (
+            ("supplement.non_medicinal_ingredients", record.non_medicinal_ingredients),
+            ("supplement.recommended_use", record.recommended_use),
+            ("supplement.recommended_dose", record.recommended_dose),
+            ("supplement.cautions_warnings", record.cautions_warnings),
+        )
+        if is_predominantly_french(value)
+    ]
+
     for key, value in (
         ("supplement.npn", record.npn),
         ("supplement.medicinal_ingredients", record.medicinal_ingredients),
@@ -213,6 +228,8 @@ def enrich_product(
         ("compliance.regulatory_source", record.source_url),
         ("compliance.last_verified", record.retrieved_at[:10]),
     ):
+        if key in french_fields:
+            continue
         _propose_if_changed(row, product, key, value)
     if (
         product.metafields.get("supplement.npn", "").strip() == record.npn
@@ -233,6 +250,11 @@ def enrich_product(
                 "NPN/formulation was manually cross-checked."
             )
         row["compliance.verification_notes"] = note
+    if french_fields:
+        note += (
+            f" LNHPD returned French text for {', '.join(french_fields)}; not proposed. "
+            "Needs an English translation before it can be written."
+        )
     return row, EnrichmentOutcome(product.product_id, product.title, VERIFIED, npn, note)
 
 

@@ -67,6 +67,28 @@ def looks_french(text: str) -> bool:
     return score >= 3
 
 
+_WORD_RE = re.compile(r"[a-zàâçéèêëîïôùûüÿœæ]+", re.IGNORECASE)
+_FRENCH_FUNCTION_WORDS = frozenset(
+    "le la les des du de et au aux pour avec vous une dans est ou ne pas si sur "
+    "lorsque peut cesser consulter utilisé aide".split()
+)
+_ENGLISH_FUNCTION_WORDS = frozenset(
+    "the and of to with for you is or in an if not do use may helps consult".split()
+)
+
+
+def is_predominantly_french(text: str) -> bool:
+    """Stricter whole-word check than ``looks_french`` (which matches
+    substrings, so e.g. "flora " counts as French "la "). Used as a gate
+    before writing regulatory text, where a false positive only means a
+    human looks at it and a false negative puts French on the storefront.
+    """
+    words = [w.lower() for w in _WORD_RE.findall(text)]
+    french = sum(w in _FRENCH_FUNCTION_WORDS for w in words)
+    english = sum(w in _ENGLISH_FUNCTION_WORDS for w in words)
+    return french >= 3 and french > 2 * english
+
+
 def is_weak_description(text: str) -> bool:
     return len(text.strip()) < WEAK_DESCRIPTION_MIN_CHARS
 

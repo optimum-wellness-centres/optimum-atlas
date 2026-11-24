@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="shopify-api-key" content="{{ SHOPIFY_CLIENT_ID }}">
+<script src="https://cdn.shopify.com/shopifycloud/app-bridge.js"></script>
+<title>Optimum Atlas</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="icon" href="favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#f3f1ec; --ink:#1d1f1c; --muted:#77756e; --rule:#d9d5cc; --accent:#2c5545; --glow:#dfe7df;
+}
+@media (prefers-color-scheme: dark){
+  :root{ --bg:#141614; --ink:#ebe8e1; --muted:#8e8b83; --rule:#2c2f2b; --accent:#9cc4b0; --glow:#1c2620; }
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;overflow:hidden}
+body{
+  background:
+    radial-gradient(120% 80% at 85% 0%, var(--glow), transparent 60%),
+    var(--bg);
+  color:var(--ink);
+  font:400 15px/1.6 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+  -webkit-font-smoothing:antialiased;
+  display:grid;place-items:center;
+  padding:clamp(20px,5vh,56px) 24px;
+}
+main{
+  width:100%;max-width:720px;max-height:100%;
+  display:flex;flex-direction:column;gap:clamp(20px,4.5vh,44px);
+}
+.kicker{
+  font-size:11.5px;font-weight:500;letter-spacing:.18em;text-transform:uppercase;color:var(--muted);
+  display:flex;align-items:center;gap:12px;
+}
+.kicker::before{content:"";width:28px;height:1px;background:var(--accent)}
+h1{
+  font-family:"Instrument Serif",Georgia,serif;font-weight:400;
+  font-size:clamp(44px,9vh,84px);line-height:.95;letter-spacing:-.015em;
+}
+h1 em{color:var(--accent)}
+ol{list-style:none;border-top:1px solid var(--rule)}
+li{
+  display:grid;grid-template-columns:44px 1fr;align-items:baseline;
+  padding:clamp(10px,2vh,16px) 0;border-bottom:1px solid var(--rule);
+  font-size:clamp(14px,2.1vh,16.5px);
+}
+li span{font-family:"Instrument Serif",Georgia,serif;font-style:italic;color:var(--accent);font-size:1.15em}
+.keep{
+  display:grid;grid-template-columns:3px 1fr;gap:18px;
+  font-size:clamp(13.5px,2vh,15px);color:var(--muted);max-width:600px;
+}
+.keep::before{content:"";background:var(--accent);border-radius:2px}
+.keep strong{display:block;color:var(--ink);font-weight:500;margin-bottom:2px}
+footer{font-size:12px;color:var(--muted);letter-spacing:.02em}
+@media (max-height:520px){ footer{display:none} }
+</style>
+</head>
+<body>
+<main>
+  <div class="kicker">Optimum Mind &amp; Movement · Internal</div>
+
+  <h1>Optimum <em>Atlas</em></h1>
+
+  <ol>
+    <li><span>i.</span>Update hundreds of products at once — previewed first, backed up, and reversible.</li>
+    <li><span>ii.</span>Keep supplement information accurate and in English, sourced directly from Health Canada.</li>
+    <li><span>iii.</span>Manage collections, menus, sales channels, policies and translations in one place.</li>
+  </ol>
+
+  <div class="keep">
+    <p><strong>Please keep this app installed.</strong>It's the connection everything above runs through. Removing it won't delete any store data, but it switches these tools off.</p>
+  </div>
+
+  <footer>Built and maintained by Josh Kraft</footer>
+</main>
+</body>
+</html>
