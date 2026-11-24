@@ -1,8 +1,9 @@
 """Append higher-resolution images to products without removing or reordering
 existing media (Google Shopping "image too small" fixes).
 
-Plan file: JSON list of {product_id, title, src, source_page, size}. ``src``
-must be a public image URL; Shopify downloads it.
+Plan file: JSON list of {product_id, title, src | file, source_page, size}.
+``src`` is a public image URL Shopify downloads; ``file`` is a local image
+uploaded first through Shopify's staged uploads.
 
     python add_product_images.py plan.json                    # dry run
     python add_product_images.py plan.json --commit [--only <product gid>]
@@ -52,6 +53,43 @@ mutation RemoveImage($id: ID!, $mediaIds: [ID!]!) {
 """
 
 
+STAGE = """
+mutation Stage($input: [StagedUploadInput!]!) {
+  stagedUploadsCreate(input: $input) {
+    stagedTargets { url resourceUrl parameters { name value } }
+    userErrors { field message }
+  }
+}
+"""
+
+
+def stage_local_file(client: ShopifyClient, path: Path) -> str:
+    """Upload a local image to Shopify's staging bucket; return its resourceUrl."""
+    import mimetypes
+    import uuid
+    import urllib.request
+
+    mime = mimetypes.guess_type(path.name)[0] or "image/jpeg"
+    res = client.execute(STAGE, {"input": [{
+        "filename": path.name, "mimeType": mime, "resource": "IMAGE", "httpMethod": "POST",
+        "fileSize": str(path.stat().st_size),
+    }]})["stagedUploadsCreate"]
+    if res["userErrors"]:
+        raise RuntimeError(res["userErrors"])
+    target = res["stagedTargets"][0]
+    boundary = uuid.uuid4().hex
+    body = b""
+    for prm in target["parameters"]:
+        body += (f"--{boundary}\r\nContent-Disposition: form-data; name=\"{prm['name']}\"\r\n\r\n"
+                 f"{prm['value']}\r\n").encode()
+    body += (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{path.name}\"\r\n"
+             f"Content-Type: {mime}\r\n\r\n").encode() + path.read_bytes() + f"\r\n--{boundary}--\r\n".encode()
+    req = urllib.request.Request(target["url"], data=body, method="POST",
+                                 headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+    urllib.request.urlopen(req, timeout=300).read()
+    return target["resourceUrl"]
+
+
 def wait_ready(client: ShopifyClient, product_id: str, media_id: str, timeout: float = 90) -> dict | None:
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -81,8 +119,9 @@ def run(plan_path: Path, commit: bool, only: str | None) -> None:
             print(f"{'ADD' if commit else 'would add'} {item['size']:>9} -> {before['title']}")
             if not commit:
                 continue
+            source = item.get("src") or stage_local_file(client, Path(item["file"]))
             res = client.execute(CREATE, {"id": item["product_id"], "media": [{
-                "originalSource": item["src"], "mediaContentType": "IMAGE", "alt": before["title"],
+                "originalSource": source, "mediaContentType": "IMAGE", "alt": before["title"],
             }]})["productCreateMedia"]
             if res["mediaUserErrors"]:
                 entry.update(status="failed", errors=res["mediaUserErrors"])
