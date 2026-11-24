@@ -392,3 +392,23 @@ def test_enrich_catalog_and_summarize(live_product):
     counts = summarize_outcomes(outcomes)
     assert counts[VERIFIED] == 1
     assert counts[NOT_APPLICABLE] == 1
+
+
+def test_french_lnhpd_text_is_never_proposed(live_product):
+    french = dataclasses.replace(
+        _record(),
+        cautions_warnings=(
+            "Cautions and Warnings: Consulter un praticien de soins de santé avant "
+            "d'en faire l'usage si vous êtes enceinte ou si vous allaitez."
+        ),
+    )
+    product = dataclasses.replace(
+        live_product,
+        category="Health & Beauty > Vitamins & Supplements",
+        metafields={"supplement.npn": "80123456"},
+    )
+    row, outcome = enrich_product(product, _FakeHCClient({"80123456": french}))
+    assert outcome.status == VERIFIED
+    assert row["supplement.cautions_warnings"] == ""  # blank = leave live value alone
+    assert row["supplement.recommended_use"] == "Helps support normal muscle function."
+    assert "supplement.cautions_warnings" in outcome.note
