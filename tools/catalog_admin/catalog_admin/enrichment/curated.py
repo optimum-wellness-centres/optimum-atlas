@@ -183,7 +183,8 @@ CURATED_NPNS: dict[str, CuratedNPN] = {
     # XYMOGEN products imported through Unytii. Every number below was read
     # from the exact Canadian product label or the current manufacturer page,
     # then cross-checked against the live LNHPD licence record and formula.
-    "MemorAll": CuratedNPN("80120425", (UNYTII,), ("Xymogen",)),
+    # 80127011 (2023 formulation) superseded 80120425; verified against supplier panel 2026-11-24.
+    "MemorAll": CuratedNPN("80127011", (UNYTII,), ("Xymogen",)),
     "Cortisolv": CuratedNPN("80139300", (UNYTII,), ("Xymogen",)),
     "Neu-Max": CuratedNPN("80064573", (UNYTII,), ("Xymogen",)),
     "Methyl Protect": CuratedNPN("80030245", (UNYTII,), ("Xymogen",)),
