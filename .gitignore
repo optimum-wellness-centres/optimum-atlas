@@ -13,6 +13,7 @@ atlas.local.json
 *.log
 *.pdf
 *.csv
+!examples/descriptions.csv
 *.xlsx
 *.jsonl
 output/

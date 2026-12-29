@@ -210,7 +210,9 @@ def _validate_row(
             )
         )
 
-    for title_ in parse_collection_titles(row.get("collections", "")):
+    raw_collections = row.get("collections", "")
+    titles = [] if is_clear_sentinel(raw_collections) else parse_collection_titles(raw_collections)
+    for title_ in titles:
         resolved, error = collection_map.resolve_title(title_)
         if error:
             issues.append(
