@@ -7,7 +7,47 @@ import unittest
 from catalog_admin.collections import CollectionInfo, CollectionMap
 from catalog_admin.diff import compute_diff
 from catalog_admin.models import CollectionMembership, CSV_COLUMNS
-from preview import compare, reference_catalogue, render, report
+from compare import compare
+from catalog_admin.models import ProductRecord, VariantRef
+
+
+def reference_catalogue():
+    """Recreate a fixed, fictional export for repeatable comparisons."""
+    labels = ["Recovery", "Mobility", "Training", "Accessories", "Reserved kits"]
+    groups = {
+        label: CollectionInfo(f"group-{i}", label, label.lower().replace(" ", "-"), True)
+        for i, label in enumerate(labels, 1)
+    }
+    products = {}
+    for i, (title, category) in enumerate(
+        [
+            ("Foam Roller", "Recovery"),
+            ("Loop Bands", "Training"),
+            ("Massage Ball", "Recovery"),
+            ("Yoga Mat", "Training"),
+            ("Cotton Strap", "Accessories"),
+        ],
+        start=1,
+    ):
+        key = f"sample-{i:02d}"
+        products[key] = ProductRecord(
+            product_id=key,
+            handle=title.lower().replace(" ", "-"),
+            title=title,
+            vendor="Sample Goods",
+            product_type=category,
+            status="ACTIVE",
+            description_html="",
+            tags=[category.lower()],
+            collections=[CollectionMembership(groups[category].id, category, True)],
+            seo_title=title,
+            seo_description="",
+            category=category,
+            variants=[VariantRef(f"item-{i}", "Standard", f"SAMPLE-{i:02d}", "")],
+            metafields={},
+            updated_at="2026-01-15T09:00:00Z",
+        )
+    return CollectionMap(list(groups.values())), products
 
 
 class ReviewTests(unittest.TestCase):
@@ -20,15 +60,12 @@ class ReviewTests(unittest.TestCase):
     def diff(self, **fields):
         return compute_diff([self.row | fields], self.groups, self.products)
 
-    def test_sample(self):
-        products, changes, holds, warnings = report(*compare())
-        self.assertEqual(len(products), 5)
-        self.assertEqual(len(changes), 5)
-        self.assertEqual(len(holds), 2)
-        self.assertEqual(warnings, [])
-        self.assertEqual({r[0] for r in changes}, {"Foam Roller", "Loop Bands"})
-        self.assertEqual({r[1] for r in holds}, {"Protected SKU", "Newer version available"})
-        self.assertEqual(products[-1][-1], "No change")
+    def test_published_examples(self):
+        result = compare()
+        self.assertFalse(result.validation.errors)
+        self.assertEqual(len(result.changed), 24)
+        for change in result.changed:
+            self.assertEqual([f.field for f in change.field_changes], ["description_html"])
 
     def test_blank_fields_preserve_values(self):
         self.assertFalse(self.diff().changed)
@@ -68,13 +105,12 @@ class ReviewTests(unittest.TestCase):
         result = compute_diff([self.row, self.row], self.groups, self.products)
         self.assertTrue(result.validation.errors_for_row(2))
 
-    def test_report_escapes_input(self):
+    def test_reject_wrong_columns(self):
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "edits.csv"
-            path.write_text("shopify_product_id,title\nsample-01,<b>Foam Roller</b>\n", encoding="utf-8")
-            page = render(path)
-            self.assertIn("&lt;b&gt;Foam Roller&lt;/b&gt;", page)
-            self.assertNotIn("<b>Foam Roller</b>", page)
+            path.write_text("ID,Product\n1,Unknown\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                compare(path)
 
 
 if __name__ == "__main__":
