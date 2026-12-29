@@ -318,3 +318,30 @@ regulatory-status validation, protected-field detection, and a CLI-level
 test that proves `apply` without `--commit` never sends a single mutation
 to Shopify (every Shopify call is mocked; an unexpected mutation call would
 fail the test by hitting an unmocked route).
+
+## One-off scripts
+
+The catalogue CLI uses the credentials in .env. Store-specific scripts also
+read atlas.local.json in this directory, or the file named by ATLAS_SETTINGS.
+Copy atlas.settings.example.json and fill in only the fields used by the
+script. Supply the numeric part of each Shopify ID. Keep this file local.
+
+- apply_collective_shipping.py previews a shipping plan. Map each supplier
+  name to its location, profile and rate (a CAD amount as a string) in
+  shipping_suppliers. The profile names must start with shipping_profile_prefix.
+  Set shipping_expected_variants from a fresh audit before using --commit.
+- verify_collective_checkout.py checks cart quotes. Set checkout_destination
+  and map each scenario name to a list of numeric variant IDs in checkout_scenarios.
+- fix_nova_electrolytes_options.py checks the product, options and values
+  before translating. It writes only with --commit.
+- verify_shopify.py takes an Atlas CSV and compares the descriptions with
+  Shopify. It writes output/shopify-verified.csv.
+
+For the embedded app page, replace the SHOPIFY_CLIENT_ID placeholder at
+deployment with the app's public client ID. Keep credentials, snapshots and
+store exports out of Git.
+
+Supplier-specific review decisions stay in local settings. supplier_rule matches
+a title prefix or vendor. In supplier_exceptions, map a vendor to product titles
+and each title to "manufacturer" or "review" for the corresponding supplier-only
+note. Restore these rules from your own records before running enrichment.
