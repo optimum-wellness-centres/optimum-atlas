@@ -1,16 +1,16 @@
 # Optimum Atlas
 
-Atlas connects the Optimum Mind & Movement catalogue tools to Shopify. I use Codex in the VS Code terminal to prepare product edits in batches. Atlas compares the edits with the live store, saves a backup and applies the changes I approve.
+Atlas pairs AI with the Shopify API to give Optimum Mind & Movement Collective field-level control across a catalogue of more than 300 products. A single instruction can target one description or a batch of products across the store.
 
 [Watch the 42-second Shopify update](walkthrough.mp4)
 
 ## What changed
 
-I updated 24 Unytii descriptions. The French text in the recording came from working copies I prepared for the walkthrough. The store stayed in English throughout.
+I used Codex in the VS Code terminal to rewrite 24 Unytii descriptions. The French text came from local working copies I prepared for the walkthrough. The store stayed in English throughout.
 
 I checked the drafts for wording that made us sound like the manufacturer. Review also caught three products where “softgel” had become “capsule” and one flavour description that needed correcting.
 
-Shopify accepted all 24 updates. A fresh read confirmed that every description matched the approved CSV and all 24 titles stayed the same.
+After review and approval, Atlas backed up the originals and published all 24 descriptions in 17 seconds. A fresh read confirmed that every description matched the approved CSV and all 24 titles stayed the same.
 
 ![Verification of the published Shopify descriptions in the VS Code terminal](preview.png)
 
